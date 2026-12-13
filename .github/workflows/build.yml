@@ -23,6 +23,12 @@ jobs:
         with:
           gradle-version: 8.9
 
+      - name: Download ad/tracker blocklist
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fsSL https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts | awk '$1=="0.0.0.0" && $2!="0.0.0.0" {print $2}' > app/src/main/assets/blocklist.txt || true
+          wc -l app/src/main/assets/blocklist.txt
+
       - name: Build release APK
         run: gradle assembleRelease --no-daemon --stacktrace
 

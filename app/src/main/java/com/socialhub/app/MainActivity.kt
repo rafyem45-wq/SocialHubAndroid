@@ -11,6 +11,7 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -133,6 +134,7 @@ class Store(context: Context) {
         compactBar = prefs.getBoolean("compactBar", false),
         blockScreenshots = prefs.getBoolean("blockScreenshots", false),
         barExpanded = prefs.getBoolean("barExpanded", true),
+        adBlock = prefs.getBoolean("adBlock", true),
     )
 
     fun saveSettings(s: AppSettings) {
@@ -142,6 +144,7 @@ class Store(context: Context) {
             .putBoolean("compactBar", s.compactBar)
             .putBoolean("blockScreenshots", s.blockScreenshots)
             .putBoolean("barExpanded", s.barExpanded)
+            .putBoolean("adBlock", s.adBlock)
             .apply()
     }
 }
@@ -152,6 +155,7 @@ data class AppSettings(
     val compactBar: Boolean = false,
     val blockScreenshots: Boolean = false,
     val barExpanded: Boolean = true,
+    val adBlock: Boolean = true,
 )
 
 // ---------------------------------------------------------------- Activity
@@ -231,6 +235,9 @@ private fun createWebView(
             val scheme = request.url.scheme ?: return false
             return scheme != "http" && scheme != "https"
         }
+
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+            if (!request.isForMainFrame && AdBlock.shouldBlock(request.url.host)) AdBlock.blockedResponse() else null
     }
     webChromeClient = WebChromeClient()
 }
@@ -267,6 +274,9 @@ private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSett
     var renameText by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { AdBlock.load(context) }
+    LaunchedEffect(settings.adBlock) { AdBlock.enabled = settings.adBlock }
 
     fun removeAccount(acc: Account) {
         webViews.remove(acc.id)?.let { wv ->
@@ -509,6 +519,8 @@ private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSett
                     SettingSwitch("Compact bar", settings.compactBar) {
                         onSettings(settings.copy(compactBar = it))
                     }
+                    SettingSwitch("Block ads and trackers", settings.adBlock) { onSettings(settings.copy(adBlock = it)) }
+                    Text("Blocked so far: ${AdBlock.blocked.get()} requests", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     SettingSwitch("Hide content from screenshots and recent apps", settings.blockScreenshots) {
                         onSettings(settings.copy(blockScreenshots = it))
                     }
@@ -535,6 +547,7 @@ private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSett
                             "\u2022 The only permission it asks for is Internet.\n" +
                             "\u2022 No servers, no analytics, no ads. Nothing is sent anywhere except to the websites you open.\n" +
                             "\u2022 You type your password into the real website, never into SocialHub. The app does not inject code into pages and does not read or store your passwords.\n" +
+                            "\u2022 Ad blocking uses an on-device list of ad and tracker domains (StevenBlack hosts, MIT license). Nothing is sent anywhere.\n" +
                             "\u2022 Each account keeps its own separate login on this device.\n\n" +
                             "Like any app that shows websites, a modified version could in theory read what you type, so only install builds from the official repository.",
                     )

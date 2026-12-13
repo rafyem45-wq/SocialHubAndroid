@@ -272,7 +272,7 @@ private fun PlayerPane(state: YtState, item: YtItem) {
             contentAlignment = Alignment.Center,
         ) {
             when {
-                playUrl != null -> NativePlayer(playUrl) { state.playError = it }
+                playUrl != null -> NativePlayer(item.url, playUrl) { state.playError = it }
                 stream == null && state.playError == null -> CircularProgressIndicator()
                 else -> Text("No playable stream found", color = Color.White)
             }
@@ -300,9 +300,14 @@ private fun PlayerPane(state: YtState, item: YtItem) {
 }
 
 @Composable
-private fun NativePlayer(url: String, onError: (String) -> Unit) {
+private fun NativePlayer(videoUrl: String, streamUrl: String, onError: (String) -> Unit) {
     val context = LocalContext.current
-    val exo = remember(url) {
+    val scope = rememberCoroutineScope()
+    var currentUrl by remember(streamUrl) { mutableStateOf(streamUrl) }
+    var retries by remember(streamUrl) { mutableIntStateOf(0) }
+    var resumeMs by remember(streamUrl) { mutableLongStateOf(0L) }
+
+    val exo = remember(currentUrl) {
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(DownloaderImpl.USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
@@ -310,7 +315,9 @@ private fun NativePlayer(url: String, onError: (String) -> Unit) {
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .build()
             .apply {
-                setMediaItem(MediaItem.fromUri(url))
+                setHandleAudioBecomingNoisy(true)
+                setMediaItem(MediaItem.fromUri(currentUrl))
+                if (resumeMs > 0L) seekTo(resumeMs)
                 prepare()
                 playWhenReady = true
             }
@@ -318,7 +325,22 @@ private fun NativePlayer(url: String, onError: (String) -> Unit) {
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                onError(error.errorCodeName)
+                if (retries < 1) {
+                    retries++
+                    resumeMs = exo.currentPosition
+                    scope.launch {
+                        try {
+                            val fresh = Yt.resolve(videoUrl)
+                            val next = fresh.videoUrl ?: fresh.hlsUrl ?: fresh.audioUrl
+                            if (next != null) currentUrl = next
+                            else onError(error.errorCodeName)
+                        } catch (e: Exception) {
+                            onError(e.message ?: error.errorCodeName)
+                        }
+                    }
+                } else {
+                    onError(error.errorCodeName)
+                }
             }
         }
         exo.addListener(listener)
@@ -329,7 +351,13 @@ private fun NativePlayer(url: String, onError: (String) -> Unit) {
     }
     AndroidView(
         modifier = Modifier.fillMaxSize(),
-        factory = { ctx -> PlayerView(ctx).apply { player = exo } },
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                player = exo
+                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            }
+        },
+        update = { it.player = exo },
     )
 }
 

@@ -86,6 +86,7 @@ private val catalog = listOf(
     PlatformDef("np_peertube", "PeerTube (native)", "P", Color(0xFFF1680D), "native://np_peertube"),
     PlatformDef("np_soundcloud", "SoundCloud (native)", "S", Color(0xFFFF5500), "native://np_soundcloud"),
     PlatformDef("np_bandcamp", "Bandcamp (native)", "B", Color(0xFF1DA0C3), "native://np_bandcamp"),
+    PlatformDef("bsky_native", "Bluesky (native)", "B", Color(0xFF1185FE), "native://bsky"),
     PlatformDef("linkedin", "LinkedIn", "L", Color(0xFF0A66C2), "https://www.linkedin.com", "https://www.linkedin.com/login"),
     PlatformDef("pinterest", "Pinterest", "P", Color(0xFFE60023), "https://www.pinterest.com", "https://www.pinterest.com/login/"),
     PlatformDef("twitch", "Twitch", "W", Color(0xFF9146FF), "https://m.twitch.tv"),
@@ -284,6 +285,7 @@ private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSett
     val canGoBack = remember { mutableStateMapOf<Long, Boolean>() }
     val loaded = remember { mutableSetOf<Long>() }
     val ytStates = remember { mutableMapOf<Long, YtState>() }
+    val bskyStates = remember { mutableMapOf<Long, BskyState>() }
     val ytFullscreen = ytStates.values.any { it.fullscreen }
 
     var showPicker by remember { mutableStateOf(false) }
@@ -384,7 +386,13 @@ private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSett
             }
             accounts.forEach { acc ->
                 key(acc.id) {
-                    if (acc.platformId == "yt_native" || acc.platformId.startsWith("np_")) {
+                    if (acc.platformId == "bsky_native") {
+                        if (selectedId == acc.id) {
+                            BlueskyScreen(
+                                bskyStates.getOrPut(acc.id) { BskyState() },
+                            )
+                        }
+                    } else if (acc.platformId == "yt_native" || acc.platformId.startsWith("np_")) {
                         if (selectedId == acc.id) {
                             YouTubeScreen(
                                 ytStates.getOrPut(acc.id) {

@@ -18,7 +18,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -64,14 +67,14 @@ import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
-import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
-import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.VideoStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 // ---------------------------------------------------------------- Provider (NewPipe Extractor)
@@ -119,6 +122,7 @@ data class YtItem(
     val uploader: String,
     val durationSec: Long,
     val thumb: String?,
+    val uploaderUrl: String? = null,
 )
 
 data class YtQuality(
@@ -138,27 +142,14 @@ data class YtStream(
 object Yt {
     private var ready = false
 
-    private fun ensureInit() {
+    internal fun ensureInit() {
         if (!ready) {
             NewPipe.init(DownloaderImpl())
             ready = true
         }
     }
 
-    suspend fun search(query: String): List<YtItem> = withContext(Dispatchers.IO) {
-        ensureInit()
-        val service = ServiceList.YouTube
-        val info = SearchInfo.getInfo(service, service.searchQHFactory.fromQuery(query))
-        info.relatedItems.filterIsInstance<StreamInfoItem>().map {
-            YtItem(
-                title = it.name,
-                url = it.url,
-                uploader = it.uploaderName ?: "",
-                durationSec = it.duration,
-                thumb = it.thumbnails.firstOrNull()?.url,
-            )
-        }
-    }
+    suspend fun search(query: String): List<YtItem> = searchAll(query).videos
 
     suspend fun resolve(url: String): YtStream = withContext(Dispatchers.IO) {
         ensureInit()
@@ -225,21 +216,50 @@ object Yt {
 
 // ---------------------------------------------------------------- UI
 
-class YtState {
-    var query by mutableStateOf("")
-    var results by mutableStateOf<List<YtItem>>(emptyList())
-    var loading by mutableStateOf(false)
+class ChannelPageState(
+    val url: String,
+    initialChannel: YtChannel? = null,
+) {
+    var channel by mutableStateOf(initialChannel)
+    var videos by mutableStateOf<List<YtItem>>(emptyList())
+    var nextPage by mutableStateOf<Page?>(null)
+    var loading by mutableStateOf(true)
+    var loadingMore by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
-    var playing by mutableStateOf<YtItem?>(null)
+    var loaded by mutableStateOf(false)
+}
+
+class PlayerPageState(val item: YtItem) {
     var stream by mutableStateOf<YtStream?>(null)
     var playError by mutableStateOf<String?>(null)
     var useWeb by mutableStateOf(false)
+}
+
+sealed interface YtRoute {
+    data class Channel(val page: ChannelPageState) : YtRoute
+    data class Player(val page: PlayerPageState) : YtRoute
+}
+
+class YtState {
+    var tab by mutableIntStateOf(0)
+    var query by mutableStateOf("")
+    var results by mutableStateOf<List<YtItem>>(emptyList())
+    var channelResults by mutableStateOf<List<YtChannel>>(emptyList())
+    var subs by mutableStateOf<List<YtChannel>>(emptyList())
+    var loading by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    val stack = mutableStateListOf<YtRoute>()
     var fullscreen by mutableStateOf(false)
 }
 
 @Composable
 fun YouTubeScreen(state: YtState) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        state.subs = YtSubs.list(context)
+    }
 
     fun runSearch() {
         val q = state.query.trim()
@@ -248,8 +268,12 @@ fun YouTubeScreen(state: YtState) {
             state.loading = true
             state.error = null
             try {
-                state.results = Yt.search(q)
-                if (state.results.isEmpty()) state.error = "No results"
+                val res = Yt.searchAll(q)
+                state.results = res.videos
+                state.channelResults = res.channels
+                if (state.results.isEmpty() && state.channelResults.isEmpty()) {
+                    state.error = "No results"
+                }
             } catch (e: Exception) {
                 state.error = e.message ?: e.javaClass.simpleName
             } finally {
@@ -259,47 +283,300 @@ fun YouTubeScreen(state: YtState) {
     }
 
     fun open(item: YtItem) {
-        state.playing = item
-        state.stream = null
-        state.playError = null
-        state.useWeb = false
+        val player = PlayerPageState(item)
+        state.stack.add(YtRoute.Player(player))
         scope.launch {
             try {
-                state.stream = Yt.resolve(item.url)
+                player.stream = Yt.resolve(item.url)
             } catch (e: Exception) {
-                state.playError = e.message ?: e.javaClass.simpleName
+                player.playError = e.message ?: e.javaClass.simpleName
             }
         }
     }
 
-    BackHandler(enabled = state.playing != null) {
-        if (state.fullscreen) state.fullscreen = false else state.playing = null
+    fun openChannel(url: String, initial: YtChannel? = null) {
+        state.stack.add(YtRoute.Channel(ChannelPageState(url, initial)))
     }
 
-    val playing = state.playing
-    if (playing == null) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-            OutlinedTextField(
-                value = state.query,
-                onValueChange = { state.query = it },
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                label = { Text("Search YouTube") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { runSearch() }),
-            )
-            if (state.loading) {
-                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-            }
-            state.error?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(8.dp))
-            }
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(state.results) { item -> ResultRow(item) { open(item) } }
+    fun pop() {
+        if (state.stack.isNotEmpty()) {
+            state.stack.removeAt(state.stack.lastIndex)
+        }
+    }
+
+    BackHandler(enabled = state.fullscreen || state.stack.isNotEmpty()) {
+        if (state.fullscreen) state.fullscreen = false else pop()
+    }
+
+    when (val top = state.stack.lastOrNull()) {
+        null -> {
+            Column(Modifier.fillMaxSize()) {
+                TabRow(selectedTabIndex = state.tab) {
+                    Tab(
+                        selected = state.tab == 0,
+                        onClick = { state.tab = 0 },
+                        text = { Text("Search") },
+                    )
+                    Tab(
+                        selected = state.tab == 1,
+                        onClick = { state.tab = 1 },
+                        text = { Text("Channels") },
+                    )
+                }
+                if (state.tab == 0) {
+                    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+                        OutlinedTextField(
+                            value = state.query,
+                            onValueChange = { state.query = it },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            label = { Text("Search YouTube") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { runSearch() }),
+                        )
+                        if (state.loading) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                        }
+                        state.error?.let {
+                            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(8.dp))
+                        }
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            if (state.channelResults.isNotEmpty()) {
+                                item(key = "channel_results") {
+                                    LazyRow(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        items(state.channelResults, key = { it.url }) { ch ->
+                                            Column(
+                                                modifier = Modifier
+                                                    .width(72.dp)
+                                                    .clickable { openChannel(ch.url, ch) }
+                                                    .padding(vertical = 4.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                            ) {
+                                                AsyncImage(
+                                                    model = ch.avatar,
+                                                    contentDescription = ch.name,
+                                                    modifier = Modifier
+                                                        .size(52.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                    contentScale = ContentScale.Crop,
+                                                )
+                                                Spacer(Modifier.height(4.dp))
+                                                Text(
+                                                    ch.name,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            items(state.results) { item -> ResultRow(item) { open(item) } }
+                        }
+                    }
+                } else {
+                    if (state.subs.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "Search for a channel and subscribe to it",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+                            items(state.subs, key = { it.url }) { ch ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { openChannel(ch.url, ch) }
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AsyncImage(
+                                        model = ch.avatar,
+                                        contentDescription = ch.name,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                                        contentScale = ContentScale.Crop,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        ch.name,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-    } else {
-        PlayerPane(state, playing)
+        is YtRoute.Channel -> {
+            key(top.page) {
+                ChannelPage(
+                    state = state,
+                    page = top.page,
+                    onOpenVideo = { open(it) },
+                )
+            }
+        }
+        is YtRoute.Player -> {
+            key(top.page) {
+                PlayerPane(
+                    state = state,
+                    playerState = top.page,
+                    onBack = { pop() },
+                    onOpenChannel = { url, name ->
+                        openChannel(url, YtChannel(url = url, name = name, avatar = null, subscribers = -1L))
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelPage(
+    state: YtState,
+    page: ChannelPageState,
+    onOpenVideo: (YtItem) -> Unit,
+) {
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(page) {
+        if (page.loaded) return@LaunchedEffect
+        page.loading = true
+        page.error = null
+        try {
+            val header = Yt.channelHeader(page.url)
+            page.channel = header
+            val first = Yt.channelVideos(header.url, null)
+            page.videos = first.items
+            page.nextPage = first.next
+            page.loaded = true
+        } catch (e: Exception) {
+            page.error = e.message ?: e.javaClass.simpleName
+        } finally {
+            page.loading = false
+        }
+    }
+
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 3
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore, page.nextPage, page.loading, page.loadingMore) {
+        val next = page.nextPage
+        if (shouldLoadMore && next != null && !page.loading && !page.loadingMore) {
+            page.loadingMore = true
+            try {
+                val targetUrl = page.channel?.url ?: page.url
+                val more = Yt.channelVideos(targetUrl, next)
+                val seen = page.videos.mapTo(HashSet()) { it.url }
+                page.videos = page.videos + more.items.filter { it.url !in seen }
+                page.nextPage = more.next
+            } catch (e: Exception) {
+                page.error = e.message ?: e.javaClass.simpleName
+            } finally {
+                page.loadingMore = false
+            }
+        }
+    }
+
+    val ch = page.channel
+    val subUrl = ch?.url ?: page.url
+    val subscribed = state.subs.any { it.url == subUrl }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+    ) {
+        item(key = "header") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AsyncImage(
+                    model = ch?.avatar,
+                    contentDescription = ch?.name,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentScale = ContentScale.Crop,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        ch?.name ?: "",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subsText = ch?.subscribers?.let { formatSubscribers(it) }.orEmpty()
+                    if (subsText.isNotEmpty()) {
+                        Text(
+                            subsText,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                if (subscribed) {
+                    OutlinedButton(
+                        onClick = {
+                            YtSubs.remove(context, subUrl)
+                            state.subs = YtSubs.list(context)
+                        },
+                    ) { Text("Unsubscribe") }
+                } else {
+                    Button(
+                        enabled = ch != null,
+                        onClick = {
+                            if (ch != null) {
+                                YtSubs.add(context, ch)
+                                state.subs = YtSubs.list(context)
+                            }
+                        },
+                    ) { Text("Subscribe") }
+                }
+            }
+            if (page.loading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 8.dp))
+            }
+            page.error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
+            }
+        }
+        items(page.videos) { item -> ResultRow(item) { onOpenVideo(item) } }
+        if (page.loadingMore) {
+            item(key = "loading_more") {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                }
+            }
+        }
     }
 }
 
@@ -333,16 +610,22 @@ private fun ResultRow(item: YtItem, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PlayerPane(state: YtState, item: YtItem) {
-    if (state.useWeb) {
+private fun PlayerPane(
+    state: YtState,
+    playerState: PlayerPageState,
+    onBack: () -> Unit,
+    onOpenChannel: (String, String) -> Unit,
+) {
+    val item = playerState.item
+    if (playerState.useWeb) {
         Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = { state.useWeb = false }) { Text("Close web player") }
+            TextButton(onClick = { playerState.useWeb = false }) { Text("Close web player") }
             WebPlayer(item.url.replace("www.youtube.com", "m.youtube.com"))
         }
         return
     }
 
-    val stream = state.stream
+    val stream = playerState.stream
     val hasPlayable = stream != null &&
         (stream.videoUrl != null || stream.hlsUrl != null || stream.audioUrl != null || stream.qualities.isNotEmpty())
     val fullscreen = state.fullscreen
@@ -380,20 +663,30 @@ private fun PlayerPane(state: YtState, item: YtItem) {
                     stream = stream,
                     fullscreen = fullscreen,
                     onFullscreen = { state.fullscreen = it },
-                ) { state.playError = it }
-                stream == null && state.playError == null -> CircularProgressIndicator()
+                ) { playerState.playError = it }
+                stream == null && playerState.playError == null -> CircularProgressIndicator()
                 else -> Text("No playable stream found", color = Color.White)
             }
         }
         if (!fullscreen) {
             Column(Modifier.padding(12.dp)) {
                 Text(item.title, style = MaterialTheme.typography.titleMedium)
+                val uploaderUrl = item.uploaderUrl?.takeIf { it.isNotBlank() }
                 Text(
-                    item.uploader,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
+                    text = item.uploader,
+                    color = if (uploaderUrl != null) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .then(
+                            if (uploaderUrl != null) {
+                                Modifier.clickable { onOpenChannel(uploaderUrl, item.uploader) }
+                            } else {
+                                Modifier
+                            },
+                        ),
                 )
-                state.playError?.let {
+                playerState.playError?.let {
                     Text(
                         "Playback problem: $it",
                         color = MaterialTheme.colorScheme.error,
@@ -401,8 +694,8 @@ private fun PlayerPane(state: YtState, item: YtItem) {
                     )
                 }
                 Row(Modifier.padding(top = 8.dp)) {
-                    TextButton(onClick = { state.playing = null }) { Text("Back to results") }
-                    TextButton(onClick = { state.useWeb = true }) { Text("Open in web player") }
+                    TextButton(onClick = onBack) { Text("Back") }
+                    TextButton(onClick = { playerState.useWeb = true }) { Text("Open in web player") }
                 }
             }
         }
@@ -777,4 +1070,13 @@ private fun formatDuration(s: Long): String {
     val m = (s % 3600) / 60
     val sec = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+}
+
+private fun formatSubscribers(n: Long): String = when {
+    n < 0 -> ""
+    n >= 1_000_000_000 -> "${"%.1f".format(Locale.US, n / 1_000_000_000.0).removeSuffix(".0")}B subscribers"
+    n >= 1_000_000 -> "${"%.1f".format(Locale.US, n / 1_000_000.0).removeSuffix(".0")}M subscribers"
+    n >= 1_000 -> "${"%.1f".format(Locale.US, n / 1_000.0).removeSuffix(".0")}K subscribers"
+    n == 1L -> "1 subscriber"
+    else -> "$n subscribers"
 }

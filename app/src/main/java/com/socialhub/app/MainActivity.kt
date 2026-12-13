@@ -77,7 +77,8 @@ private val catalog = listOf(
     PlatformDef("telegram", "Telegram", "T", Color(0xFF229ED9), "https://web.telegram.org/k/"),
     PlatformDef("x", "X (Twitter)", "X", Color(0xFF333333), "https://x.com", "https://x.com/i/flow/login"),
     PlatformDef("tiktok", "TikTok", "K", Color(0xFFFE2C55), "https://www.tiktok.com", "https://www.tiktok.com/login"),
-    PlatformDef("youtube", "YouTube", "Y", Color(0xFFFF0000), "https://m.youtube.com"),
+    PlatformDef("youtube", "YouTube (web)", "Y", Color(0xFFFF0000), "https://m.youtube.com"),
+    PlatformDef("yt_native", "YouTube (native, beta)", "\u25B6", Color(0xFFCC0000), "native://youtube"),
     PlatformDef("linkedin", "LinkedIn", "L", Color(0xFF0A66C2), "https://www.linkedin.com", "https://www.linkedin.com/login"),
     PlatformDef("pinterest", "Pinterest", "P", Color(0xFFE60023), "https://www.pinterest.com", "https://www.pinterest.com/login/"),
     PlatformDef("twitch", "Twitch", "W", Color(0xFF9146FF), "https://m.twitch.tv"),
@@ -254,6 +255,7 @@ private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSett
     val webViews = remember { mutableMapOf<Long, WebView>() }
     val canGoBack = remember { mutableStateMapOf<Long, Boolean>() }
     val loaded = remember { mutableSetOf<Long>() }
+    val ytStates = remember { mutableMapOf<Long, YtState>() }
 
     var showPicker by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<PlatformDef?>(null) }
@@ -350,7 +352,11 @@ private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSett
             }
             accounts.forEach { acc ->
                 key(acc.id) {
-                    AndroidView(
+                    if (acc.platformId == "yt_native") {
+                        if (selectedId == acc.id) {
+                            YouTubeScreen(ytStates.getOrPut(acc.id) { YtState() })
+                        }
+                    } else AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             webViews.getOrPut(acc.id) {

@@ -2,9 +2,12 @@ package com.socialhub.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -20,11 +23,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -53,6 +59,7 @@ data class PlatformDef(
     val letter: String,
     val color: Color,
     val url: String,
+    val loginUrl: String? = null,
 )
 
 data class Account(
@@ -63,16 +70,16 @@ data class Account(
 )
 
 private val catalog = listOf(
-    PlatformDef("reddit", "Reddit", "R", Color(0xFFFF4500), "https://www.reddit.com"),
-    PlatformDef("instagram", "Instagram", "I", Color(0xFFC13584), "https://www.instagram.com"),
-    PlatformDef("discord", "Discord", "D", Color(0xFF5865F2), "https://discord.com/app"),
-    PlatformDef("facebook", "Facebook", "F", Color(0xFF1877F2), "https://m.facebook.com"),
+    PlatformDef("reddit", "Reddit", "R", Color(0xFFFF4500), "https://www.reddit.com", "https://www.reddit.com/login"),
+    PlatformDef("instagram", "Instagram", "I", Color(0xFFC13584), "https://www.instagram.com", "https://www.instagram.com/accounts/login/"),
+    PlatformDef("discord", "Discord", "D", Color(0xFF5865F2), "https://discord.com/app", "https://discord.com/login"),
+    PlatformDef("facebook", "Facebook", "F", Color(0xFF1877F2), "https://m.facebook.com", "https://m.facebook.com/login"),
     PlatformDef("telegram", "Telegram", "T", Color(0xFF229ED9), "https://web.telegram.org/k/"),
-    PlatformDef("x", "X (Twitter)", "X", Color(0xFF333333), "https://x.com"),
-    PlatformDef("tiktok", "TikTok", "K", Color(0xFFFE2C55), "https://www.tiktok.com"),
+    PlatformDef("x", "X (Twitter)", "X", Color(0xFF333333), "https://x.com", "https://x.com/i/flow/login"),
+    PlatformDef("tiktok", "TikTok", "K", Color(0xFFFE2C55), "https://www.tiktok.com", "https://www.tiktok.com/login"),
     PlatformDef("youtube", "YouTube", "Y", Color(0xFFFF0000), "https://m.youtube.com"),
-    PlatformDef("linkedin", "LinkedIn", "L", Color(0xFF0A66C2), "https://www.linkedin.com"),
-    PlatformDef("pinterest", "Pinterest", "P", Color(0xFFE60023), "https://www.pinterest.com"),
+    PlatformDef("linkedin", "LinkedIn", "L", Color(0xFF0A66C2), "https://www.linkedin.com", "https://www.linkedin.com/login"),
+    PlatformDef("pinterest", "Pinterest", "P", Color(0xFFE60023), "https://www.pinterest.com", "https://www.pinterest.com/login/"),
     PlatformDef("twitch", "Twitch", "W", Color(0xFF9146FF), "https://m.twitch.tv"),
     PlatformDef("custom", "Custom website", "+", Color(0xFF607D8B), "https://"),
 )
@@ -118,7 +125,33 @@ class Store(context: Context) {
         }
         prefs.edit().putString("accounts", arr.toString()).apply()
     }
+
+    fun loadSettings(): AppSettings = AppSettings(
+        theme = prefs.getString("theme", "system") ?: "system",
+        showLabels = prefs.getBoolean("showLabels", true),
+        compactBar = prefs.getBoolean("compactBar", false),
+        blockScreenshots = prefs.getBoolean("blockScreenshots", false),
+        barExpanded = prefs.getBoolean("barExpanded", true),
+    )
+
+    fun saveSettings(s: AppSettings) {
+        prefs.edit()
+            .putString("theme", s.theme)
+            .putBoolean("showLabels", s.showLabels)
+            .putBoolean("compactBar", s.compactBar)
+            .putBoolean("blockScreenshots", s.blockScreenshots)
+            .putBoolean("barExpanded", s.barExpanded)
+            .apply()
+    }
 }
+
+data class AppSettings(
+    val theme: String = "system",
+    val showLabels: Boolean = true,
+    val compactBar: Boolean = false,
+    val blockScreenshots: Boolean = false,
+    val barExpanded: Boolean = true,
+)
 
 // ---------------------------------------------------------------- Activity
 
@@ -132,9 +165,38 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun SocialHubApp() {
-    val dark = isSystemInDarkTheme()
-    MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
-        AppContent()
+    val context = LocalContext.current
+    val store = remember { Store(context) }
+    var settings by remember { mutableStateOf(store.loadSettings()) }
+
+    val systemDark = isSystemInDarkTheme()
+    val scheme = when (settings.theme) {
+        "light" -> lightColorScheme()
+        "dark" -> darkColorScheme()
+        "amoled" -> darkColorScheme(
+            background = Color.Black,
+            surface = Color.Black,
+            surfaceTint = Color.Transparent,
+        )
+        else -> if (systemDark) darkColorScheme() else lightColorScheme()
+    }
+
+    // "Hide from screenshots and recent apps"
+    LaunchedEffect(settings.blockScreenshots) {
+        val window = (context as? ComponentActivity)?.window
+        if (settings.blockScreenshots) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    MaterialTheme(colorScheme = scheme) {
+        AppContent(
+            store = store,
+            settings = settings,
+            onSettings = {
+                settings = it
+                store.saveSettings(it)
+            },
+        )
     }
 }
 
@@ -174,10 +236,17 @@ private fun createWebView(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AppContent() {
+private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSettings) -> Unit) {
     val context = LocalContext.current
-    val store = remember { Store(context) }
     val multiProfile = remember { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }
+    @Suppress("DEPRECATION")
+    val build = remember {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionCode
+        } catch (e: Exception) {
+            0
+        }
+    }
 
     val accounts = remember { mutableStateListOf<Account>().apply { addAll(store.load()) } }
     var selectedId by remember { mutableLongStateOf(accounts.firstOrNull()?.id ?: -1L) }
@@ -193,6 +262,8 @@ private fun AppContent() {
     var menuFor by remember { mutableStateOf<Account?>(null) }
     var renaming by remember { mutableStateOf<Account?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var showSettings by remember { mutableStateOf(false) }
+    var showAbout by remember { mutableStateOf(false) }
 
     fun removeAccount(acc: Account) {
         webViews.remove(acc.id)?.let { wv ->
@@ -220,31 +291,40 @@ private fun AppContent() {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
-            Surface(tonalElevation = 3.dp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().height(72.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LazyRow(modifier = Modifier.weight(1f)) {
-                        items(accounts, key = { it.id }) { acc ->
-                            AccountItem(
-                                acc = acc,
-                                selected = acc.id == selectedId,
-                                onClick = { selectedId = acc.id },
-                                onLongClick = { menuFor = acc },
-                            )
-                        }
-                    }
-                    Column(
-                        modifier = Modifier.width(64.dp).clickable { showPicker = true },
-                        horizontalAlignment = Alignment.CenterHorizontally,
+            if (settings.barExpanded) Surface(tonalElevation = 3.dp) {
+                Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+                    // Handle: tap to collapse / expand the bar
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(24.dp)
+                            .clickable { onSettings(settings.copy(barExpanded = !settings.barExpanded)) },
+                        contentAlignment = Alignment.Center,
                     ) {
                         Box(
-                            modifier = Modifier.size(40.dp).clip(CircleShape)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) { Text("+", fontSize = 22.sp) }
-                        Text("Add", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Modifier.width(40.dp).height(4.dp).clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.outline),
+                        )
+                    }
+                    run {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .height(if (settings.showLabels) 80.dp else 56.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            LazyRow(modifier = Modifier.weight(1f)) {
+                                items(accounts, key = { it.id }) { acc ->
+                                    AccountItem(
+                                        acc = acc,
+                                        selected = acc.id == selectedId,
+                                        showLabel = settings.showLabels,
+                                        avatarSize = if (settings.compactBar) 32.dp else 40.dp,
+                                        onClick = { selectedId = acc.id },
+                                        onLongClick = { menuFor = acc },
+                                    )
+                                }
+                            }
+                            BarButton("+", "Add", settings.showLabels) { showPicker = true }
+                            BarButton("\u2699", "Settings", settings.showLabels) { showSettings = true }
+                        }
                     }
                 }
             }
@@ -280,9 +360,27 @@ private fun AppContent() {
                         update = { view ->
                             val visible = selectedId == acc.id
                             view.visibility = if (visible) View.VISIBLE else View.GONE
+                            if (visible) view.onResume() else view.onPause()
                             // Load each account only the first time it is opened (saves data).
                             if (visible && loaded.add(acc.id)) view.loadUrl(acc.url)
                         },
+                    )
+                }
+            }
+            if (!settings.barExpanded) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 6.dp)
+                        .size(width = 64.dp, height = 28.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+                        .clickable { onSettings(settings.copy(barExpanded = true)) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.width(32.dp).height(4.dp).clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)),
                     )
                 }
             }
@@ -371,6 +469,81 @@ private fun AppContent() {
         )
     }
 
+    // ---- Settings
+    if (showSettings) {
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text("Settings") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Theme", style = MaterialTheme.typography.titleSmall)
+                    listOf(
+                        "system" to "Follow system",
+                        "light" to "Light",
+                        "dark" to "Dark",
+                        "amoled" to "Pure black (AMOLED)",
+                    ).forEach { (key, label) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { onSettings(settings.copy(theme = key)) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = settings.theme == key,
+                                onClick = { onSettings(settings.copy(theme = key)) },
+                            )
+                            Text(label)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    SettingSwitch("Show account names", settings.showLabels) {
+                        onSettings(settings.copy(showLabels = it))
+                    }
+                    SettingSwitch("Compact bar", settings.compactBar) {
+                        onSettings(settings.copy(compactBar = it))
+                    }
+                    SettingSwitch("Hide content from screenshots and recent apps", settings.blockScreenshots) {
+                        onSettings(settings.copy(blockScreenshots = it))
+                    }
+                    TextButton(onClick = {
+                        showSettings = false
+                        showAbout = true
+                    }) { Text("About & privacy") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done") } },
+        )
+    }
+
+    // ---- About & privacy
+    if (showAbout) {
+        AlertDialog(
+            onDismissRequest = { showAbout = false },
+            title = { Text("About & privacy") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "Build $build\n\n" +
+                        "SocialHub is open source. Every build is compiled by GitHub from the public code.\n\n" +
+                            "\u2022 The only permission it asks for is Internet.\n" +
+                            "\u2022 No servers, no analytics, no ads. Nothing is sent anywhere except to the websites you open.\n" +
+                            "\u2022 You type your password into the real website, never into SocialHub. The app does not inject code into pages and does not read or store your passwords.\n" +
+                            "\u2022 Each account keeps its own separate login on this device.\n\n" +
+                            "Like any app that shows websites, a modified version could in theory read what you type, so only install builds from the official repository.",
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/rafyem45-wq/SocialHubAndroid")),
+                    )
+                }) { Text("View source code") }
+            },
+            dismissButton = { TextButton(onClick = { showAbout = false }) { Text("Close") } },
+        )
+    }
+
     // ---- Long-press menu
     menuFor?.let { acc ->
         AlertDialog(
@@ -383,6 +556,14 @@ private fun AppContent() {
                         renameText = acc.name
                         menuFor = null
                     }) { Text("Rename") }
+                    platformOf(acc.platformId).loginUrl?.let { login ->
+                        TextButton(onClick = {
+                            loaded.add(acc.id)
+                            selectedId = acc.id
+                            webViews[acc.id]?.loadUrl(login)
+                            menuFor = null
+                        }) { Text("Open login page") }
+                    }
                     TextButton(onClick = {
                         webViews[acc.id]?.reload()
                         menuFor = null
@@ -453,6 +634,8 @@ private fun Avatar(color: Color, letter: String, size: Dp, selected: Boolean = f
 private fun AccountItem(
     acc: Account,
     selected: Boolean,
+    showLabel: Boolean,
+    avatarSize: Dp,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -464,15 +647,45 @@ private fun AccountItem(
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Avatar(p.color, p.letter, 40.dp, selected)
-        Text(
-            acc.name,
-            fontSize = 10.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            color = if (selected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp),
-        )
+        Avatar(p.color, p.letter, avatarSize, selected)
+        if (showLabel) {
+            Text(
+                acc.name,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BarButton(symbol: String, label: String, showLabel: Boolean, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier.width(56.dp).clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier.size(36.dp).clip(CircleShape)
+                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) { Text(symbol, fontSize = 18.sp) }
+        if (showLabel) {
+            Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }

@@ -71,8 +71,10 @@ import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.StreamingService
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.VideoStream
@@ -151,11 +153,18 @@ object Yt {
         }
     }
 
-    suspend fun search(query: String): List<YtItem> = searchAll(query).videos
+    suspend fun search(
+        query: String,
+        service: StreamingService = ServiceList.YouTube,
+        contentFilter: String? = null,
+    ): List<YtItem> = searchAll(query, service, contentFilter).videos
 
-    suspend fun resolve(url: String): YtStream = withContext(Dispatchers.IO) {
+    suspend fun resolve(
+        url: String,
+        service: StreamingService = ServiceList.YouTube,
+    ): YtStream = withContext(Dispatchers.IO) {
         ensureInit()
-        val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+        val info = StreamInfo.getInfo(service, url)
         // "videoStreams" are the streams that already include audio.
         val muxedStreams = info.videoStreams
             .filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
@@ -242,7 +251,10 @@ sealed interface YtRoute {
     data class Player(val page: PlayerPageState) : YtRoute
 }
 
-class YtState {
+class YtState(
+    val service: StreamingService = ServiceList.YouTube,
+    val serviceKey: String = "youtube",
+) {
     var tab by mutableIntStateOf(0)
     var query by mutableStateOf("")
     var results by mutableStateOf<List<YtItem>>(emptyList())
@@ -254,13 +266,22 @@ class YtState {
     var fullscreen by mutableStateOf(false)
 }
 
+private fun serviceDisplayName(serviceKey: String): String = when (serviceKey) {
+    "youtube" -> "YouTube"
+    "ytmusic" -> "YouTube Music"
+    "peertube" -> "PeerTube"
+    "soundcloud" -> "SoundCloud"
+    "bandcamp" -> "Bandcamp"
+    else -> "videos"
+}
+
 @Composable
 fun YouTubeScreen(state: YtState) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        state.subs = YtSubs.list(context)
+        state.subs = YtSubs.list(context, state.serviceKey)
     }
 
     fun runSearch() {
@@ -270,7 +291,12 @@ fun YouTubeScreen(state: YtState) {
             state.loading = true
             state.error = null
             try {
-                val res = Yt.searchAll(q)
+                val musicFilter = if (state.serviceKey == "ytmusic") {
+                    YoutubeSearchQueryHandlerFactory.MUSIC_SONGS
+                } else {
+                    null
+                }
+                val res = Yt.searchAll(q, state.service, musicFilter)
                 state.results = res.videos
                 state.channelResults = res.channels
                 if (state.results.isEmpty() && state.channelResults.isEmpty()) {
@@ -284,16 +310,21 @@ fun YouTubeScreen(state: YtState) {
         }
     }
 
-    fun open(item: YtItem) {
-        val player = PlayerPageState(item)
-        state.stack.add(YtRoute.Player(player))
+    fun loadPlayer(player: PlayerPageState) {
+        player.playError = null
         scope.launch {
             try {
-                player.stream = Yt.resolve(item.url)
+                player.stream = Yt.resolve(player.item.url, state.service)
             } catch (e: Exception) {
                 player.playError = e.message ?: e.javaClass.simpleName
             }
         }
+    }
+
+    fun open(item: YtItem) {
+        val player = PlayerPageState(item)
+        state.stack.add(YtRoute.Player(player))
+        loadPlayer(player)
     }
 
     fun openChannel(url: String, initial: YtChannel? = null) {
@@ -331,7 +362,7 @@ fun YouTubeScreen(state: YtState) {
                             value = state.query,
                             onValueChange = { state.query = it },
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                            label = { Text("Search YouTube") },
+                            label = { Text("Search ${serviceDisplayName(state.serviceKey)}") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { runSearch() }),
@@ -340,7 +371,17 @@ fun YouTubeScreen(state: YtState) {
                             LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
                         }
                         state.error?.let {
-                            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    it,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f).padding(8.dp),
+                                )
+                                TextButton(onClick = { runSearch() }) { Text("Retry") }
+                            }
                         }
                         LazyColumn(Modifier.fillMaxSize()) {
                             if (state.channelResults.isNotEmpty()) {
@@ -440,6 +481,7 @@ fun YouTubeScreen(state: YtState) {
                     state = state,
                     playerState = top.page,
                     onBack = { pop() },
+                    onRetry = { loadPlayer(top.page) },
                     onOpenChannel = { url, name ->
                         openChannel(url, YtChannel(url = url, name = name, avatar = null, subscribers = -1L))
                     },
@@ -463,9 +505,9 @@ private fun ChannelPage(
         page.loading = true
         page.error = null
         try {
-            val header = Yt.channelHeader(page.url)
+            val header = Yt.channelHeader(page.url, state.service)
             page.channel = header
-            val first = Yt.channelVideos(header.url, null)
+            val first = Yt.channelVideos(header.url, null, state.service)
             page.videos = first.items
             page.nextPage = first.next
             page.loaded = true
@@ -490,7 +532,7 @@ private fun ChannelPage(
             page.loadingMore = true
             try {
                 val targetUrl = page.channel?.url ?: page.url
-                val more = Yt.channelVideos(targetUrl, next)
+                val more = Yt.channelVideos(targetUrl, next, state.service)
                 val seen = page.videos.mapTo(HashSet()) { it.url }
                 page.videos = page.videos + more.items.filter { it.url !in seen }
                 page.nextPage = more.next
@@ -545,8 +587,8 @@ private fun ChannelPage(
                 if (subscribed) {
                     OutlinedButton(
                         onClick = {
-                            YtSubs.remove(context, subUrl)
-                            state.subs = YtSubs.list(context)
+                            YtSubs.remove(context, subUrl, state.serviceKey)
+                            state.subs = YtSubs.list(context, state.serviceKey)
                         },
                     ) { Text("Unsubscribe") }
                 } else {
@@ -554,8 +596,8 @@ private fun ChannelPage(
                         enabled = ch != null,
                         onClick = {
                             if (ch != null) {
-                                YtSubs.add(context, ch)
-                                state.subs = YtSubs.list(context)
+                                YtSubs.add(context, ch, state.serviceKey)
+                                state.subs = YtSubs.list(context, state.serviceKey)
                             }
                         },
                     ) { Text("Subscribe") }
@@ -616,6 +658,7 @@ private fun PlayerPane(
     state: YtState,
     playerState: PlayerPageState,
     onBack: () -> Unit,
+    onRetry: () -> Unit,
     onOpenChannel: (String, String) -> Unit,
 ) {
     val item = playerState.item
@@ -663,6 +706,8 @@ private fun PlayerPane(
                 hasPlayable && stream != null -> NativePlayer(
                     videoUrl = item.url,
                     stream = stream,
+                    service = state.service,
+                    poster = item.thumb,
                     fullscreen = fullscreen,
                     onFullscreen = { state.fullscreen = it },
                 ) { playerState.playError = it }
@@ -696,6 +741,9 @@ private fun PlayerPane(
                     )
                 }
                 Row(Modifier.padding(top = 8.dp)) {
+                    if (playerState.playError != null) {
+                        TextButton(onClick = onRetry) { Text("Retry") }
+                    }
                     TextButton(onClick = onBack) { Text("Back") }
                     TextButton(onClick = { playerState.useWeb = true }) { Text("Open in web player") }
                 }
@@ -721,6 +769,8 @@ private enum class ResizeModeOption(val label: String, val mode: Int) {
 private fun NativePlayer(
     videoUrl: String,
     stream: YtStream,
+    service: StreamingService,
+    poster: String?,
     fullscreen: Boolean,
     onFullscreen: (Boolean) -> Unit,
     onError: (String?) -> Unit,
@@ -844,7 +894,7 @@ private fun NativePlayer(
                     resumePlayWhenReady = exo.playWhenReady
                     scope.launch {
                         try {
-                            val fresh = Yt.resolve(videoUrl)
+                            val fresh = Yt.resolve(videoUrl, service)
                             val hasFresh = fresh.videoUrl != null ||
                                 fresh.hlsUrl != null ||
                                 fresh.audioUrl != null ||
@@ -872,6 +922,9 @@ private fun NativePlayer(
     }
 
     val useTrackSelection = trackQualities.size > 1
+    val hasVideo = activeStream.videoUrl != null ||
+        activeStream.hlsUrl != null ||
+        activeStream.qualities.isNotEmpty()
     val qualityLabel = if (useTrackSelection) {
         selectedTrackLabel ?: activeVideoHeight?.let { "Auto (${it}p)" } ?: "Auto"
     } else {
@@ -882,6 +935,14 @@ private fun NativePlayer(
     }
 
     Box(Modifier.fillMaxSize().clipToBounds()) {
+        if (!hasVideo && poster != null) {
+            AsyncImage(
+                model = poster,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        }
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -898,6 +959,7 @@ private fun NativePlayer(
                 (LayoutInflater.from(ctx).inflate(R.layout.yt_player_view, null) as PlayerView).apply {
                     player = exo
                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                     setFullscreenButtonClickListener { onFullscreen(it) }
                     setControllerVisibilityListener(
                         PlayerView.ControllerVisibilityListener { visibility ->
@@ -921,6 +983,10 @@ private fun NativePlayer(
                 pv.player = exo
                 pv.setFullscreenButtonState(fullscreen)
                 pv.resizeMode = resizeMode.mode
+                pv.setBackgroundColor(
+                    if (hasVideo) android.graphics.Color.BLACK else android.graphics.Color.TRANSPARENT,
+                )
+                pv.videoSurfaceView?.visibility = if (hasVideo) View.VISIBLE else View.INVISIBLE
                 (pv.videoSurfaceView as? TextureView)?.let {
                     it.scaleX = zoom
                     it.scaleY = zoom

@@ -51,6 +51,8 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.StreamingService
 
 // ---------------------------------------------------------------- Model
 
@@ -80,6 +82,10 @@ private val catalog = listOf(
     PlatformDef("tiktok", "TikTok", "K", Color(0xFFFE2C55), "https://www.tiktok.com", "https://www.tiktok.com/login"),
     PlatformDef("youtube", "YouTube (web)", "Y", Color(0xFFFF0000), "https://m.youtube.com"),
     PlatformDef("yt_native", "YouTube (native, beta)", "\u25B6", Color(0xFFCC0000), "native://youtube"),
+    PlatformDef("np_ytmusic", "YouTube Music (native)", "M", Color(0xFF990000), "native://np_ytmusic"),
+    PlatformDef("np_peertube", "PeerTube (native)", "P", Color(0xFFF1680D), "native://np_peertube"),
+    PlatformDef("np_soundcloud", "SoundCloud (native)", "S", Color(0xFFFF5500), "native://np_soundcloud"),
+    PlatformDef("np_bandcamp", "Bandcamp (native)", "B", Color(0xFF1DA0C3), "native://np_bandcamp"),
     PlatformDef("linkedin", "LinkedIn", "L", Color(0xFF0A66C2), "https://www.linkedin.com", "https://www.linkedin.com/login"),
     PlatformDef("pinterest", "Pinterest", "P", Color(0xFFE60023), "https://www.pinterest.com", "https://www.pinterest.com/login/"),
     PlatformDef("twitch", "Twitch", "W", Color(0xFF9146FF), "https://m.twitch.tv"),
@@ -95,6 +101,21 @@ private fun normalizeUrl(raw: String): String {
 }
 
 private fun profileName(acc: Account) = "acc_${acc.id}"
+
+private fun nativeServiceKey(platformId: String): String = when (platformId) {
+    "np_ytmusic" -> "ytmusic"
+    "np_peertube" -> "peertube"
+    "np_soundcloud" -> "soundcloud"
+    "np_bandcamp" -> "bandcamp"
+    else -> "youtube"
+}
+
+private fun nativeService(platformId: String): StreamingService = when (nativeServiceKey(platformId)) {
+    "peertube" -> ServiceList.PeerTube
+    "soundcloud" -> ServiceList.SoundCloud
+    "bandcamp" -> ServiceList.Bandcamp
+    else -> ServiceList.YouTube
+}
 
 // ---------------------------------------------------------------- Storage
 
@@ -363,9 +384,16 @@ private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSett
             }
             accounts.forEach { acc ->
                 key(acc.id) {
-                    if (acc.platformId == "yt_native") {
+                    if (acc.platformId == "yt_native" || acc.platformId.startsWith("np_")) {
                         if (selectedId == acc.id) {
-                            YouTubeScreen(ytStates.getOrPut(acc.id) { YtState() })
+                            YouTubeScreen(
+                                ytStates.getOrPut(acc.id) {
+                                    YtState(
+                                        service = nativeService(acc.platformId),
+                                        serviceKey = nativeServiceKey(acc.platformId),
+                                    )
+                                },
+                            )
                         }
                     } else AndroidView(
                         modifier = Modifier.fillMaxSize(),

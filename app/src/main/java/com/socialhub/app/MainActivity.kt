@@ -256,6 +256,7 @@ private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSett
     val canGoBack = remember { mutableStateMapOf<Long, Boolean>() }
     val loaded = remember { mutableSetOf<Long>() }
     val ytStates = remember { mutableMapOf<Long, YtState>() }
+    val ytFullscreen = ytStates.values.any { it.fullscreen }
 
     var showPicker by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<PlatformDef?>(null) }
@@ -293,7 +294,7 @@ private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSett
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
-            if (settings.barExpanded) Surface(tonalElevation = 3.dp) {
+            if (settings.barExpanded && !ytFullscreen) Surface(tonalElevation = 3.dp) {
                 Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
                     // Handle: tap to collapse / expand the bar
                     Box(
@@ -373,7 +374,7 @@ private fun AppContent(store: Store, settings: AppSettings, onSettings: (AppSett
                     )
                 }
             }
-            if (!settings.barExpanded) {
+            if (!settings.barExpanded && !ytFullscreen) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)

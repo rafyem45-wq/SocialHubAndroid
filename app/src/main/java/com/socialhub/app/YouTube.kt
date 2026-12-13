@@ -3,6 +3,13 @@
 package com.socialhub.app
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.TextureView
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -22,11 +29,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -158,6 +169,7 @@ class YtState {
     var stream by mutableStateOf<YtStream?>(null)
     var playError by mutableStateOf<String?>(null)
     var useWeb by mutableStateOf(false)
+    var fullscreen by mutableStateOf(false)
 }
 
 @Composable
@@ -195,7 +207,9 @@ fun YouTubeScreen(state: YtState) {
         }
     }
 
-    BackHandler(enabled = state.playing != null) { state.playing = null }
+    BackHandler(enabled = state.playing != null) {
+        if (state.fullscreen) state.fullscreen = false else state.playing = null
+    }
 
     val playing = state.playing
     if (playing == null) {
@@ -265,47 +279,84 @@ private fun PlayerPane(state: YtState, item: YtItem) {
 
     val stream = state.stream
     val playUrl = stream?.let { it.videoUrl ?: it.hlsUrl ?: it.audioUrl }
+    val fullscreen = state.fullscreen
+    val view = LocalView.current
+
+    DisposableEffect(Unit) {
+        onDispose { state.fullscreen = false }
+    }
+    DisposableEffect(fullscreen) {
+        val window = view.context.findActivity()?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (fullscreen) {
+            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (fullscreen) controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Box(
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black),
+            modifier = if (fullscreen) {
+                Modifier.fillMaxSize().background(Color.Black)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
+            },
             contentAlignment = Alignment.Center,
         ) {
             when {
-                playUrl != null -> NativePlayer(item.url, playUrl) { state.playError = it }
+                playUrl != null -> NativePlayer(
+                    videoUrl = item.url,
+                    streamUrl = playUrl,
+                    fullscreen = fullscreen,
+                    onFullscreen = { state.fullscreen = it },
+                ) { state.playError = it }
                 stream == null && state.playError == null -> CircularProgressIndicator()
                 else -> Text("No playable stream found", color = Color.White)
             }
         }
-        Column(Modifier.padding(12.dp)) {
-            Text(item.title, style = MaterialTheme.typography.titleMedium)
-            Text(
-                item.uploader,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            state.playError?.let {
+        if (!fullscreen) {
+            Column(Modifier.padding(12.dp)) {
+                Text(item.title, style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Playback problem: $it",
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(top = 8.dp),
+                    item.uploader,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
-            }
-            Row(Modifier.padding(top = 8.dp)) {
-                TextButton(onClick = { state.playing = null }) { Text("Back to results") }
-                TextButton(onClick = { state.useWeb = true }) { Text("Open in web player") }
+                state.playError?.let {
+                    Text(
+                        "Playback problem: $it",
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                Row(Modifier.padding(top = 8.dp)) {
+                    TextButton(onClick = { state.playing = null }) { Text("Back to results") }
+                    TextButton(onClick = { state.useWeb = true }) { Text("Open in web player") }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun NativePlayer(videoUrl: String, streamUrl: String, onError: (String) -> Unit) {
+private fun NativePlayer(
+    videoUrl: String,
+    streamUrl: String,
+    fullscreen: Boolean,
+    onFullscreen: (Boolean) -> Unit,
+    onError: (String) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var currentUrl by remember(streamUrl) { mutableStateOf(streamUrl) }
     var retries by remember(streamUrl) { mutableIntStateOf(0) }
     var resumeMs by remember(streamUrl) { mutableLongStateOf(0L) }
+    var zoom by remember(streamUrl) { mutableFloatStateOf(1f) }
 
     val exo = remember(currentUrl) {
         val http = DefaultHttpDataSource.Factory()
@@ -352,12 +403,41 @@ private fun NativePlayer(videoUrl: String, streamUrl: String, onError: (String) 
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
-            PlayerView(ctx).apply {
+            val detector = ScaleGestureDetector(
+                ctx,
+                object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    override fun onScale(detector: ScaleGestureDetector): Boolean {
+                        zoom = (zoom * detector.scaleFactor).coerceIn(1f, 3f)
+                        return true
+                    }
+                },
+            )
+            var pinching = false
+            (LayoutInflater.from(ctx).inflate(R.layout.yt_player_view, null) as PlayerView).apply {
                 player = exo
                 setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                setFullscreenButtonClickListener { onFullscreen(it) }
+                videoSurfaceView?.setOnTouchListener { _, event ->
+                    detector.onTouchEvent(event)
+                    if (event.pointerCount > 1) pinching = true
+                    val consumed = pinching || detector.isInProgress
+                    if (event.actionMasked == MotionEvent.ACTION_UP ||
+                        event.actionMasked == MotionEvent.ACTION_CANCEL
+                    ) {
+                        pinching = false
+                    }
+                    consumed
+                }
             }
         },
-        update = { it.player = exo },
+        update = { pv ->
+            pv.player = exo
+            pv.setFullscreenButtonState(fullscreen)
+            (pv.videoSurfaceView as? TextureView)?.let {
+                it.scaleX = zoom
+                it.scaleY = zoom
+            }
+        },
     )
 }
 
@@ -376,6 +456,12 @@ private fun WebPlayer(url: String) {
             }
         },
     )
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private fun formatDuration(s: Long): String {
